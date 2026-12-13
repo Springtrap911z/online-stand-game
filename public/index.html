@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Stand Battlegrounds Online</title>
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; touch-action: none; }
+  body { margin: 0; overflow: hidden; background: #14141c; font-family: 'Segoe UI', sans-serif; color: white; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+
+  #menu {
+    position: fixed; inset: 0; background: rgba(15, 15, 24, 0.94);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 10; gap: 14px;
+  }
+  #menu h1 { margin: 0 0 10px; font-size: 28px; text-transform: uppercase; letter-spacing: 2px; color: #f1c40f; text-align: center; }
+  input, select, button.start-btn {
+    width: 260px; padding: 12px; border-radius: 8px; border: none; font-size: 16px; outline: none;
+  }
+  input, select { background: #262636; color: white; border: 1px solid #444; }
+  button.start-btn { background: #e74c3c; color: white; font-weight: bold; cursor: pointer; }
+  button.start-btn:active { transform: scale(0.97); }
+
+  #hud { position: fixed; top: 12px; left: 12px; pointer-events: none; z-index: 5; }
+  .bar-bg { width: 200px; height: 18px; background: #222; border-radius: 9px; overflow: hidden; border: 2px solid #444; }
+  #hp-bar { width: 100%; height: 100%; background: #2ecc71; transition: width 0.1s; }
+  #leaderboard {
+    position: fixed; top: 12px; right: 12px; background: rgba(0,0,0,0.5);
+    padding: 10px 14px; border-radius: 8px; font-size: 13px; pointer-events: none; z-index: 5;
+  }
+
+  #mobile-controls { display: none; position: fixed; inset: 0; pointer-events: none; z-index: 6; }
+  #joystick-zone {
+    position: absolute; bottom: 25px; left: 25px; width: 130px; height: 130px;
+    background: rgba(255,255,255,0.08); border: 2px solid rgba(255,255,255,0.2);
+    border-radius: 50%; pointer-events: auto;
+  }
+  #joystick-knob {
+    position: absolute; top: 40px; left: 40px; width: 46px; height: 46px;
+    background: rgba(255,255,255,0.45); border-radius: 50%; pointer-events: none;
+  }
+  .skills-pad {
+    position: absolute; bottom: 25px; right: 20px; display: grid;
+    grid-template-columns: repeat(2, 68px); gap: 12px; pointer-events: auto;
+  }
+  .skill-btn {
+    width: 68px; height: 68px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.4);
+    background: rgba(30,30,45,0.75); color: white; font-weight: bold; font-size: 13px;
+    display: flex; align-items: center; justify-content: center; text-align: center;
+  }
+  .skill-btn:active { background: rgba(241, 196, 15, 0.6); transform: scale(0.92); }
+  #pc-hint {
+    position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%);
+    font-size: 12px; color: #888; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+
+<div id="menu">
+  <h1>Stand Battlegrounds</h1>
+  <input id="playerName" type="text" placeholder="Ваш никнейм" maxlength="14">
+  <select id="standSelect">
+    <option value="Star Platinum">Star Platinum (Фиолетовый)</option>
+    <option value="The World">The World (Золотой)</option>
+    <option value="King Crimson">King Crimson (Красный)</option>
+  </select>
+  <button class="start-btn" onclick="startGame()">В БОЙ</button>
+</div>
+
+<div id="hud" style="display:none;">
+  <div style="font-size:14px; margin-bottom:4px; font-weight:bold;" id="hud-name">Игрок</div>
+  <div class="bar-bg"><div id="hp-bar"></div></div>
+</div>
+
+<div id="leaderboard" style="display:none;"></div>
+<div id="pc-hint">ПК: WASD — движение | Мышь — поворот | ЛКМ — Удар | E — Барраж | R — Тяжёлый | Q — Рывок</div>
+
+<div id="mobile-controls">
+  <div id="joystick-zone"><div id="joystick-knob"></div></div>
+  <div class="skills-pad">
+    <div class="skill-btn" ontouchstart="triggerAbility('barrage')">E<br>Барраж</div>
+    <div class="skill-btn" ontouchstart="triggerAbility('heavy')">R<br>Удар+</div>
+    <div class="skill-btn" ontouchstart="triggerAbility('dash')">Q<br>Рывок</div>
+    <div class="skill-btn" style="border-color:#f1c40f;" ontouchstart="triggerAbility('m1')">M1<br>Атака</div>
+  </div>
+</div>
+
+<canvas id="game"></canvas>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+let myId = null;
+let mapSize = { width: 1600, height: 1200 };
+let players = {};
+let effects = [];
+let cooldowns = { m1: 0, barrage: 0, heavy: 0, dash: 0 };
+
+const keys = {};
+let mouseAngle = 0;
+let joyVec = { x: 0, y: 0 };
+let pendingAbility = null;
+
+const isTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+if (isTouch) {
+  document.getElementById('mobile-controls').style.display = 'block';
+  document.getElementById('pc-hint').style.display = 'none';
+}
+
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+function startGame() {
+  const name = document.getElementById('playerName').value.trim() || 'JoJo';
+  const stand = document.getElementById('standSelect').value;
+  socket.emit('join', { name, stand });
+  document.getElementById('menu').style.display = 'none';
+  document.getElementById('hud').style.display = 'block';
+  document.getElementById('leaderboard').style.display = 'block';
+  document.getElementById('hud-name').innerText = `${name} [${stand}]`;
+}
+
+socket.on('init', (data) => {
+  myId = data.id;
+  mapSize = data.map;
+});
+
+socket.on('state', (serverPlayers) => {
+  players = serverPlayers;
+  updateUI();
+});
+
+socket.on('hitEffect', (eff) => {
+  effects.push({ ...eff, life: 15 });
+});
+
+function triggerAbility(type) {
+  const now = Date.now();
+  const cdTimes = { m1: 350, barrage: 3500, heavy: 2500, dash: 1500 };
+  if (now - cooldowns[type] < cdTimes[type]) return;
+  cooldowns[type] = now;
+  pendingAbility = type;
+}
+
+window.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  if (k === 'e' || k === 'у') triggerAbility('barrage');
+  if (k === 'r' || k === 'к') triggerAbility('heavy');
+  if (k === 'q' || k === 'й') triggerAbility('dash');
+});
+window.addEventListener('keyup', (e) => keys[e.key.toLowerCase()] = false);
+
+window.addEventListener('mousemove', (e) => {
+  if (isTouch) return;
+  mouseAngle = Math.atan2(e.clientY - canvas.height / 2, e.clientX - canvas.width / 2);
+});
+window.addEventListener('mousedown', (e) => {
+  if (e.button === 0 && myId && document.getElementById('menu').style.display === 'none') {
+    triggerAbility('m1');
+  }
+});
+
+const joyZone = document.getElementById('joystick-zone');
+const joyKnob = document.getElementById('joystick-knob');
+joyZone.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  const touch = e.targetTouches[0];
+  const rect = joyZone.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  let dx = touch.clientX - cx;
+  let dy = touch.clientY - cy;
+  const dist = Math.hypot(dx, dy);
+  const maxDist = 42;
+  if (dist > maxDist) {
+    dx = (dx / dist) * maxDist;
+    dy = (dy / dist) * maxDist;
+  }
+  joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+  joyVec = { x: dx / maxDist, y: dy / maxDist };
+  if (dist > 5) mouseAngle = Math.atan2(dy, dx);
+});
+joyZone.addEventListener('touchend', () => {
+  joyKnob.style.transform = `translate(0px, 0px)`;
+  joyVec = { x: 0, y: 0 };
+});
+
+setInterval(() => {
+  if (!myId || !players[myId]) return;
+  let dx = joyVec.x;
+  let dy = joyVec.y;
+  if (keys['w'] || keys['ц']) dy -= 1;
+  if (keys['s'] || keys['ы']) dy += 1;
+  if (keys['a'] || keys['ф']) dx -= 1;
+  if (keys['d'] || keys['в']) dx += 1;
+
+  socket.emit('input', { dx, dy, angle: mouseAngle, ability: pendingAbility });
+  pendingAbility = null;
+}, 1000 / 30);
+
+function updateUI() {
+  const me = players[myId];
+  if (me) {
+    document.getElementById('hp-bar').style.width = Math.max(0, (me.hp / me.maxHp) * 100) + '%';
+  }
+  const sorted = Object.values(players).sort((a, b) => b.kills - a.kills).slice(0, 5);
+  document.getElementById('leaderboard').innerHTML =
+    '<b>Топ бойцов:</b><br>' + sorted.map(p => `${p.name}: ${p.kills} KO`).join('<br>');
+}
+
+function render() {
+  ctx.fillStyle = '#181822';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const me = players[myId] || { x: mapSize.width / 2, y: mapSize.height / 2 };
+  const camX = canvas.width / 2 - me.x;
+  const camY = canvas.height / 2 - me.y;
+
+  ctx.save();
+  ctx.translate(camX, camY);
+
+  ctx.strokeStyle = '#252535';
+  ctx.lineWidth = 2;
+  for (let x = 0; x <= mapSize.width; x += 80) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, mapSize.height); ctx.stroke();
+  }
+  for (let y = 0; y <= mapSize.height; y += 80) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(mapSize.width, y); ctx.stroke();
+  }
+  ctx.strokeStyle = '#e74c3c';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(0, 0, mapSize.width, mapSize.height);
+
+  for (const id in players) {
+    const p = players[id];
+    if (p.hp <= 0) continue;
+
+    const forward = (p.action === 'm1' || p.action === 'barrage' || p.action === 'heavy') ? 38 : -22;
+    const side = (p.action === 'idle') ? -24 : 0;
+    const sx = p.x + Math.cos(p.angle) * forward - Math.sin(p.angle) * side;
+    const sy = p.y + Math.sin(p.angle) * forward + Math.cos(p.angle) * side;
+
+    ctx.save();
+    ctx.globalAlpha = 0.78;
+    ctx.fillStyle = p.color;
+    ctx.shadowColor = p.color;
+    ctx.shadowBlur = 18;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 20, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (p.action === 'barrage') {
+      for (let i = 0; i < 6; i++) {
+        const fistDist = 30 + Math.random() * 45;
+        const spread = (Math.random() - 0.5) * 0.8;
+        const fx = p.x + Math.cos(p.angle + spread) * fistDist;
+        const fy = p.y + Math.sin(p.angle + spread) * fistDist;
+        ctx.beginPath();
+        ctx.arc(fx, fy, 7, 0, Math.PI * 2);
+ctx.fill(); 
+} 
+} 
+ctx.restore();
+ctx.fillStyle = p.stunTimer > 0 ? '#ff7675' : '#ecf0f1';
+ctx.beginPath();
+ctx.arc(p.x, p.y, 18, 0, Math.PI * 2);
+ctx.fill();
+ctx.lineWidth = 3;
+ctx.strokeStyle = p.color;
+ctx.stroke();
+ctx.fillStyle = 'white';
+ctx.font = 'bold 13px sans-serif';
+ctx.textAlign = 'center';
+ctx.fillText(p.name, p.x, p.y - 34);
+ctx.fillStyle = '#333';
+ctx.fillRect(p.x - 22, p.y - 28, 44, 5);
+ctx.fillStyle = '#2ecc71';
+ctx.fillRect(p.x - 22, p.y - 28, 44 * (p.hp / p.maxHp), 5);
+}
+for (let i = effects.length - 1; i >= 0; i--) {
+const e = effects[i];
+ctx.fillStyle = e.color;
+ctx.font = 'bold 18px sans-serif';
+ctx.fillText(`-${e.dmg}`, e.x, e.y - (15 - e.life) * 2);
+e.life--;
+if (e.life <= 0) effects.splice(i, 1);
+}
+ctx.restore();
+requestAnimationFrame(render);
+}
+render();
+</script>
+</body>
+</html>
+
